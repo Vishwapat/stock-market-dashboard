@@ -12,7 +12,7 @@ from portfolio_analyzer import analytics as a
 from portfolio_analyzer.charts import correlation_heatmap
 from portfolio_analyzer.data import BENCHMARKS, PERIODS, PriceDataError, load_prices
 
-st.set_page_config(page_title="Portfolio Analyzer", layout="wide")
+st.set_page_config(page_title="Portfolio Analyzer", page_icon="assets/icon.png", layout="wide")
 
 DEFAULT_HOLDINGS = pd.DataFrame(
     {
