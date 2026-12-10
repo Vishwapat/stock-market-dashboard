@@ -1,21 +1,30 @@
-# 📊 Stock Market Dashboard
+# Stock Market Dashboard
 
-An interactive web dashboard for exploring stock price trends, 
-volatility, and momentum — built with Python and Streamlit.
+An interactive dashboard for exploring price trends, volatility and momentum for any US or
+Canadian stock ticker, built with Python and Streamlit.
+
+**Live demo:** [stock-market-dashboard on Streamlit](https://stock-market-dashboard-b8yxfqbmw8yjd3gmcyiah6.streamlit.app/)
+(the free host sleeps when idle, so the first load can take a few seconds)
 
 ## Features
-- Live data for any stock ticker (US & Canadian markets)
-- Moving average overlay (20, 50, 100, 200-day)
-- Daily returns bar chart with gain/loss colouring
+
+- Live price data for any ticker through yfinance
+- Moving average overlays (20, 50, 100 and 200 day)
+- Daily returns chart with gains and losses coloured separately
 - Annualized rolling volatility
-- Linear regression trend line with R² score
+- Linear regression trend line with its slope and R squared score
 
-## Tech
-Python · Streamlit · yfinance · pandas · NumPy · scikit-learn · matplotlib
+## Stack
 
-## Run Locally
+Python, Streamlit, yfinance, pandas, NumPy, scikit-learn, matplotlib
+
+## Run it locally
+
+```bash
 pip install -r requirements.txt
 streamlit run app.py
+```
 
-## Deploy Free
-[![Deploy to Streamlit](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://streamlit.io/cloud)
+## License
+
+[MIT](LICENSE)
