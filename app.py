@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import io
+
 import matplotlib.pyplot as plt
 import pandas as pd
 import streamlit as st
@@ -138,9 +140,12 @@ with h_left:
 with h_right:
     if len(weights) > 1:
         st.markdown("#### Diversification")
+        st.caption("Correlation of daily returns. Lower numbers mean better diversification.")
         fig = correlation_heatmap(asset_returns)
-        st.pyplot(fig)
+        buf = io.BytesIO()
+        fig.savefig(buf, format="png", transparent=True, dpi=200, bbox_inches="tight")
         plt.close(fig)
+        st.image(buf)
 
 with st.expander("How to read these numbers"):
     st.markdown(
@@ -164,3 +169,9 @@ with st.expander("Method and limits"):
 - Past performance does not predict future results. This is an educational tool, not advice.
         """
     )
+
+st.divider()
+st.caption(
+    "Built by [Vishwa Patel](https://vishwapat.vercel.app). "
+    "[Source on GitHub](https://github.com/Vishwapat/stock-market-dashboard)."
+)
