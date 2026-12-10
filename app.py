@@ -1,144 +1,166 @@
-import streamlit as st
-import yfinance as yf
-import pandas as pd
-import numpy as np
+"""Portfolio Analyzer: Streamlit front end. All math lives in portfolio_analyzer/."""
+
+from __future__ import annotations
+
 import matplotlib.pyplot as plt
-import matplotlib.dates as mdates
-from sklearn.linear_model import LinearRegression
+import pandas as pd
+import streamlit as st
 
-st.set_page_config(page_title="Stock Dashboard", layout="wide")
+from portfolio_analyzer import analytics as a
+from portfolio_analyzer.charts import correlation_heatmap
+from portfolio_analyzer.data import BENCHMARKS, PERIODS, PriceDataError, load_prices
 
-st.title("📊 Stock Market Dashboard")
-st.caption("Enter any stock ticker to explore price trends, volatility, and momentum.")
+st.set_page_config(page_title="Portfolio Analyzer", layout="wide")
 
-# --- Inputs ---
-col1, col2, col3 = st.columns([2, 1, 1])
-with col1:
-    ticker = st.text_input("Ticker Symbol", value="AAPL", help="e.g. AAPL, MSFT, RY.TO, SHOP.TO").upper()
-with col2:
-    period = st.selectbox("Time Period", ["6mo", "1y", "2y", "5y"], index=1)
-with col3:
-    ma_window = st.selectbox("Moving Average", [20, 50, 100, 200], index=1)
+DEFAULT_HOLDINGS = pd.DataFrame(
+    {
+        "ticker": ["XEQT.TO", "RY.TO", "SHOP.TO", "AAPL", "ZAG.TO"],
+        "weight": [40.0, 15.0, 10.0, 15.0, 20.0],
+    }
+)
 
-# --- Fetch Data ---
-@st.cache_data(ttl=300)
-def load_data(ticker, period):
-    raw = yf.download(ticker, period=period, auto_adjust=True, progress=False)
-    # Fix for newer yfinance multi-level columns
-    if isinstance(raw.columns, pd.MultiIndex):
-        raw.columns = raw.columns.get_level_values(0)
-    return raw
+
+@st.cache_data(ttl=3600, show_spinner="Downloading prices...")
+def cached_prices(tickers: tuple[str, ...], period: str) -> pd.DataFrame:
+    return load_prices(list(tickers), period)
+
+
+def pct(value: float, digits: int = 1) -> str:
+    return "n/a" if pd.isna(value) else f"{value * 100:.{digits}f}%"
+
+
+st.title("Portfolio Analyzer")
+st.caption(
+    "Enter what a portfolio holds and see how it actually behaved: growth, worst drop, risk and "
+    "diversification, measured against a market benchmark."
+)
+
+left, right = st.columns([3, 2])
+with left:
+    st.subheader("Holdings")
+    edited = st.data_editor(
+        DEFAULT_HOLDINGS,
+        num_rows="dynamic",
+        width="stretch",
+        column_config={
+            "ticker": st.column_config.TextColumn("Ticker", help="Canadian listings end in .TO, e.g. RY.TO"),
+            "weight": st.column_config.NumberColumn("Weight", min_value=0.0, help="Any units; they are scaled to 100%"),
+        },
+        key="holdings",
+    )
+with right:
+    st.subheader("Settings")
+    benchmark_name = st.selectbox("Benchmark", list(BENCHMARKS))
+    period_name = st.selectbox("Period", list(PERIODS), index=2)
+    risk_free = (
+        st.number_input(
+            "Risk free rate (%)",
+            min_value=0.0,
+            max_value=15.0,
+            value=3.0,
+            step=0.25,
+            help="Used for the Sharpe ratio. Roughly what a GIC or T-bill pays.",
+        )
+        / 100
+    )
 
 try:
-    df = load_data(ticker, period)
-    if df.empty:
-        st.error("Ticker not found. Try something like AAPL, MSFT, or RY.TO.")
-        st.stop()
-except Exception as e:
-    st.error(f"Could not load data: {e}")
+    weights = a.parse_holdings(edited.to_dict("records"))
+except a.HoldingsError as err:
+    st.warning(str(err))
     st.stop()
 
-df = df.copy()
-close = df["Close"].squeeze()  # ensure it's a Series not DataFrame
+benchmark = BENCHMARKS[benchmark_name]
+tickers = tuple(weights) + (benchmark,)
+try:
+    prices = cached_prices(tickers, PERIODS[period_name])
+except PriceDataError as err:
+    st.error(str(err))
+    st.stop()
+except Exception:  # network or upstream API failures
+    st.error("Price data is unavailable right now. Please try again in a minute.")
+    st.stop()
 
-df[f"MA{ma_window}"] = close.rolling(ma_window).mean()
-df["Returns"] = close.pct_change()
-df["Volatility"] = df["Returns"].rolling(20).std() * np.sqrt(252) * 100
+returns = a.daily_returns(prices)
+asset_returns = returns[list(weights)]
+port = a.portfolio_returns(asset_returns, weights)
+bench = returns[benchmark].rename(benchmark_name)
 
-# --- Summary Metrics ---
-latest = float(close.iloc[-1])
-start_price = float(close.iloc[0])
-total_return = ((latest - start_price) / start_price) * 100
-avg_vol = float(df["Volatility"].dropna().mean())
-max_price = float(close.max())
-min_price = float(close.min())
+port_stats = a.summarize(port, risk_free)
+bench_stats = a.summarize(bench, risk_free)
+beta = a.beta_to(port, bench)
 
-m1, m2, m3, m4 = st.columns(4)
-m1.metric("Current Price", f"${latest:.2f}")
-m2.metric("Total Return", f"{total_return:+.1f}%")
-m3.metric("Avg Annualized Volatility", f"{avg_vol:.1f}%")
-m4.metric("Price Range", f"${min_price:.2f} – ${max_price:.2f}")
-
+start, end = returns.index[0].date(), returns.index[-1].date()
 st.divider()
+st.subheader(f"Results, {start:%b %Y} to {end:%b %Y}")
 
-# --- Charts ---
-fig, axes = plt.subplots(3, 1, figsize=(12, 10), facecolor="#0e1117")
-fig.subplots_adjust(hspace=0.4)
+cols = st.columns(len(port_stats) + 1)
+for col, (name, value) in zip(cols, port_stats.items(), strict=False):
+    bench_value = bench_stats[name]
+    if name == "Sharpe ratio":
+        shown = "n/a" if pd.isna(value) else f"{value:.2f}"
+        col.metric(name, shown, f"{value - bench_value:+.2f} vs benchmark")
+    else:
+        col.metric(
+            name,
+            pct(value),
+            f"{(value - bench_value) * 100:+.1f} pts vs benchmark",
+            delta_color="inverse" if name == "Volatility" else "normal",
+        )
+cols[-1].metric(
+    "Beta",
+    "n/a" if pd.isna(beta.beta) else f"{beta.beta:.2f}",
+    help="How much the portfolio moves when the benchmark moves 1%. "
+    f"R squared {beta.r_squared:.2f} says how much of the movement the benchmark explains.",
+)
 
-for ax in axes:
-    ax.set_facecolor("#0e1117")
-    ax.tick_params(colors="white")
-    ax.xaxis.label.set_color("white")
-    ax.yaxis.label.set_color("white")
-    ax.title.set_color("white")
-    for spine in ax.spines.values():
-        spine.set_edgecolor("#333")
+st.markdown("#### Growth of $10,000")
+growth = pd.concat([a.growth_of(port).rename("Portfolio"), a.growth_of(bench)], axis=1)
+st.line_chart(growth, y_label="Value ($)")
 
-# Chart 1: Price + MA
-ax1 = axes[0]
-ax1.plot(df.index, close, color="#4FC3F7", linewidth=1.5, label="Close Price")
-ax1.plot(df.index, df[f"MA{ma_window}"], color="#FF8A65", linewidth=1.5,
-         linestyle="--", label=f"{ma_window}-Day MA")
-ax1.fill_between(df.index, close, alpha=0.08, color="#4FC3F7")
-ax1.set_title(f"{ticker} — Price & Moving Average")
-ax1.legend(facecolor="#1a1a2e", labelcolor="white")
-ax1.xaxis.set_major_formatter(mdates.DateFormatter("%b '%y"))
+st.markdown("#### Drawdown: how far below its last peak")
+dd = pd.concat([a.drawdown(port).rename("Portfolio"), a.drawdown(bench)], axis=1) * 100
+st.area_chart(dd, y_label="Below peak (%)")
+st.caption(
+    f"The worst drop was {pct(port_stats['Max drawdown'])} for the portfolio and "
+    f"{pct(bench_stats['Max drawdown'])} for the benchmark."
+)
 
-# Chart 2: Daily Returns
-ax2 = axes[1]
-returns = df["Returns"].dropna()
-colors = ["#66BB6A" if r >= 0 else "#EF5350" for r in returns]
-ax2.bar(returns.index, returns * 100, color=colors, width=1.5, alpha=0.8)
-ax2.axhline(0, color="white", linewidth=0.5)
-ax2.set_title("Daily Returns (%)")
-ax2.set_ylabel("Return (%)", color="white")
+h_left, h_right = st.columns([3, 2])
+with h_left:
+    st.markdown("#### Each holding on its own")
+    table = a.holdings_table(asset_returns, weights)
+    st.dataframe(
+        table.style.format({c: "{:.1%}" for c in ["Weight", "Total return", "Volatility", "Max drawdown"]}),
+        hide_index=True,
+        width="stretch",
+    )
+with h_right:
+    if len(weights) > 1:
+        st.markdown("#### Diversification")
+        fig = correlation_heatmap(asset_returns)
+        st.pyplot(fig)
+        plt.close(fig)
 
-# Chart 3: Rolling Volatility
-ax3 = axes[2]
-ax3.plot(df.index, df["Volatility"], color="#CE93D8", linewidth=1.5)
-ax3.fill_between(df.index, df["Volatility"], alpha=0.15, color="#CE93D8")
-ax3.set_title("Annualized Volatility (20-Day Rolling)")
-ax3.set_ylabel("Volatility (%)", color="white")
-ax3.xaxis.set_major_formatter(mdates.DateFormatter("%b '%y"))
+with st.expander("How to read these numbers"):
+    st.markdown(
+        """
+- **Total return**: the gain or loss over the whole period, with dividends reinvested.
+- **Annual return (CAGR)**: the steady yearly rate that would give the same result.
+- **Volatility**: how much daily returns swing, scaled to a year. Higher means a bumpier ride.
+- **Max drawdown**: the largest fall from a peak to a later low. It is the number people actually feel.
+- **Sharpe ratio**: return above the risk free rate for each unit of volatility. Higher is better.
+- **Beta**: sensitivity to the benchmark. 1.0 moves with the market, 0.5 moves half as much.
+- **Correlation**: 1.0 means two holdings move together, near 0 means they do not, which is what diversifies.
+        """
+    )
 
-st.pyplot(fig)
-plt.close()
-
-st.divider()
-
-# --- Linear Regression Trend ---
-st.subheader("📈 Price Trend (Linear Regression)")
-
-clean_close = close.dropna()
-X = np.arange(len(clean_close)).reshape(-1, 1)
-y = clean_close.values.flatten()
-
-model = LinearRegression()
-model.fit(X, y)
-trend = model.predict(X)
-r2 = model.score(X, y)
-slope = float(model.coef_[0])
-
-fig2, ax = plt.subplots(figsize=(12, 3.5), facecolor="#0e1117")
-ax.set_facecolor("#0e1117")
-ax.tick_params(colors="white")
-for spine in ax.spines.values():
-    spine.set_edgecolor("#333")
-ax.plot(clean_close.index, y, color="#4FC3F7", linewidth=1, alpha=0.6, label="Actual")
-ax.plot(clean_close.index, trend, color="#FFD54F", linewidth=2, linestyle="--", label="Trend Line")
-ax.legend(facecolor="#1a1a2e", labelcolor="white")
-ax.xaxis.set_major_formatter(mdates.DateFormatter("%b '%y"))
-ax.tick_params(colors="white")
-st.pyplot(fig2)
-plt.close()
-
-c1, c2 = st.columns(2)
-c1.metric("Trend Slope", f"${slope:+.4f} / day")
-c2.metric("R² Score", f"{r2:.4f}", help="Closer to 1 = stronger trend.")
-
-st.divider()
-
-# --- Raw Data ---
-with st.expander("View Raw Data"):
-    st.dataframe(df[["Open", "High", "Low", "Close", "Volume"]].tail(30).round(2))
-    
+with st.expander("Method and limits"):
+    st.markdown(
+        """
+- Prices are daily closes adjusted for splits and dividends, from Yahoo Finance through `yfinance`.
+- Weights are reset every day (a rebalanced portfolio). A buy and hold portfolio drifts as prices move.
+- US and Canadian listings are combined in their own currencies. Currency moves are not included.
+- Past performance does not predict future results. This is an educational tool, not advice.
+        """
+    )

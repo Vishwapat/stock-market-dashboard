@@ -1,6 +1,6 @@
-streamlit
-yfinance
-pandas
-numpy
-matplotlib
-scikit-learn
+streamlit>=1.50
+yfinance>=0.2.60
+pandas>=2.2
+numpy>=1.26
+matplotlib>=3.8
+scikit-learn>=1.5
